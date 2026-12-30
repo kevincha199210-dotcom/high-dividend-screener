@@ -1,6 +1,6 @@
-cache/
-data/
-static/
+/cache/
+/data/
+/static/
 __pycache__/
 *.pyc
 .env
