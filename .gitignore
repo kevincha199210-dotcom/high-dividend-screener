@@ -1,0 +1,7 @@
+cache/
+data/
+static/
+__pycache__/
+*.pyc
+.env
+.netlify
