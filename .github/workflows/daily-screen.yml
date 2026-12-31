@@ -2,8 +2,10 @@ name: Daily High-Dividend Screen & Deploy Pages
 
 on:
   schedule:
-    # 北京时间每个工作日 15:10（UTC 07:10）
-    - cron: '10 7 * * 1-5'
+    # 北京时间每个工作日 15:17（避开整点/10分拥堵队列）
+    - cron: '17 7 * * 1-5'
+    # 北京时间每个工作日 15:43（兜底重试，若当日数据已生成则自动跳过）
+    - cron: '43 7 * * 1-5'
   workflow_dispatch:
   push:
     branches:
@@ -12,6 +14,9 @@ on:
       - 'public/**'
       - 'screener.py'
       - '.github/workflows/daily-screen.yml'
+
+env:
+  TZ: Asia/Shanghai
 
 permissions:
   contents: write
@@ -32,20 +37,49 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check whether screening should run
+        id: gate
+        shell: bash
+        run: |
+          TODAY="$(date +%Y-%m-%d)"
+          echo "today=${TODAY}" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            if [ -f "public/data/history/${TODAY}.json" ]; then
+              echo "Data for ${TODAY} already exists, skipping fallback schedule run."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
+              echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            if [ ! -f "public/data/latest.json" ]; then
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+            fi
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Python
+        if: steps.gate.outputs.should_run == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
       - name: Install dependencies
+        if: steps.gate.outputs.should_run == 'true'
         run: pip install -r requirements.txt
 
       - name: Run daily screener
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || !hashFiles('public/data/latest.json')
+        if: steps.gate.outputs.should_run == 'true'
         run: python screener.py
 
       - name: Commit updated screening data
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        if: steps.gate.outputs.should_run == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -53,18 +87,21 @@ jobs:
           if git diff --cached --quiet; then
             echo "No data changes to commit."
           else
-            git commit -m "chore: update daily screening data ($(date -u +%Y-%m-%d))"
+            git commit -m "chore: update daily screening data ($(date +%Y-%m-%d))"
             git push
           fi
 
       - name: Configure Pages
+        if: steps.gate.outputs.should_deploy == 'true'
         uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
+        if: steps.gate.outputs.should_deploy == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: public
 
       - name: Deploy to GitHub Pages
+        if: steps.gate.outputs.should_deploy == 'true'
         id: deployment
         uses: actions/deploy-pages@v4
